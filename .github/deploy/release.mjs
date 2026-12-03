@@ -3,7 +3,9 @@
 // Die Version steht in custom_components/<domain>/manifest.json. Gleich in allen Integrations-Repos.
 //
 //   node release.mjs pruefen   Version lesen, Tag prüfen; schreibt RELEASE_TAG und LIVE_URL nach GITHUB_ENV.
-//                              Zeigt v<version> schon auf einen anderen Commit: Fehler (Version in manifest.json erhöhen).
+//                              Zeigt v<version> schon auf einen anderen Commit: Hat sich seitdem nichts an dem geändert,
+//                              was HACS ausliefert (custom_components/, hacs.json), ist nichts zu veröffentlichen
+//                              (NICHTS_NEU=1, der Deploy gilt als erfolgreich); sonst Fehler (Version in manifest.json erhöhen).
 //   node release.mjs anlegen   Tag und Release für DEPLOY_SHA anlegen (Notizen automatisch); gibt es beides schon für
 //                              genau diesen Stand, ist nichts zu tun.
 //
@@ -12,6 +14,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+// Was HACS aus dem Release ausliefert; Änderungen nur außerhalb (CI, Doku, Tests) brauchen keine neue Version.
+export const AUSGELIEFERT = ['custom_components', 'hacs.json'];
 
 const env = process.env;
 const api = `${(env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '')}/repos/${env.GITHUB_REPOSITORY}`;
@@ -58,22 +64,39 @@ function shaPruefen() {
   return sha;
 }
 
+/** Liefert der Stand `sha` gegenüber `ziel` dasselbe aus (keine Änderung in AUSGELIEFERT)? Braucht beide Commits lokal. */
+export function gleicheAuslieferung(ziel, sha, wurzel = '.') {
+  try {
+    execFileSync('git', ['diff', '--quiet', ziel, sha, '--', ...AUSGELIEFERT], { cwd: wurzel, stdio: 'ignore' });
+    return true;
+  } catch (e) {
+    if (e.status === 1) return false;
+    abbruch(`git diff ${ziel.slice(0, 7)}..${sha.slice(0, 7)} gescheitert (Checkout mit fetch-depth: 0?).`);
+  }
+}
+
 async function pruefen() {
   const sha = shaPruefen();
   const tag = `v${versionLesen()}`;
   const ziel = await tagCommit(tag);
+  let nichtsNeu = false;
   if (ziel && ziel !== sha) {
-    abbruch(`Tag ${tag} gibt es schon auf ${ziel.slice(0, 7)}, nicht auf ${sha.slice(0, 7)}: Version in manifest.json erhöhen.`);
+    if (!gleicheAuslieferung(ziel, sha)) {
+      abbruch(`Tag ${tag} gibt es schon auf ${ziel.slice(0, 7)}, nicht auf ${sha.slice(0, 7)}: Version in manifest.json erhöhen.`);
+    }
+    nichtsNeu = true;
   }
   const liveUrl = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${env.GITHUB_REPOSITORY}/releases/tag/${tag}`;
-  if (env.GITHUB_ENV) fs.appendFileSync(env.GITHUB_ENV, `RELEASE_TAG=${tag}\nLIVE_URL=${liveUrl}\n`);
-  console.log(ziel ? `Tag ${tag} liegt schon auf ${sha.slice(0, 7)}.` : `Neuer Tag ${tag} für ${sha.slice(0, 7)}.`);
+  if (env.GITHUB_ENV) fs.appendFileSync(env.GITHUB_ENV, `RELEASE_TAG=${tag}\nLIVE_URL=${liveUrl}\nNICHTS_NEU=${nichtsNeu ? 1 : 0}\n`);
+  if (nichtsNeu) console.log(`Seit ${tag} (${ziel.slice(0, 7)}) keine Änderung an ${AUSGELIEFERT.join(', ')}: nichts zu veröffentlichen, ${tag} bleibt aktuell.`);
+  else console.log(ziel ? `Tag ${tag} liegt schon auf ${sha.slice(0, 7)}.` : `Neuer Tag ${tag} für ${sha.slice(0, 7)}.`);
 }
 
 async function anlegen() {
   const sha = shaPruefen();
   const tag = env.RELEASE_TAG;
   if (!/^v\d/.test(tag || '')) abbruch('RELEASE_TAG fehlt (Schritt „pruefen“ gescheitert?).');
+  if (env.NICHTS_NEU === '1') { console.log(`Nichts Neues für HACS: ${tag} bleibt das aktuelle Release.`); return; }
   const ziel = await tagCommit(tag);
   if (ziel && ziel !== sha) abbruch(`Tag ${tag} zeigt inzwischen auf ${ziel.slice(0, 7)}: Version in manifest.json erhöhen.`);
   const vorhanden = await gh('GET', `/releases/tags/${encodeURIComponent(tag)}`, null, { fehlendOk: true });
