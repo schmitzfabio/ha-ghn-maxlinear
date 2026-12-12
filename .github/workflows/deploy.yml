@@ -23,12 +23,16 @@ concurrency:
 permissions:
   contents: write
   deployments: write
+  # Nur lesen: Läufe des CI-Workflows zum Commit (Schritt „CI des Stands ist grün“)
+  actions: read
 
 env:
   UMGEBUNG: production
   # Release statt Live-System: keine Versionsadresse, die Prüfung entfällt
   VERSION_URL: ''
   VERSION_FELD: ''
+  # Dateiname des CI-Workflows (läuft bei push auf main, ohne paths-ignore, bricht Läufe auf main nicht ab; STANDARD.md)
+  CI_WORKFLOW: validate.yml
 
 jobs:
   deploy:
@@ -58,6 +62,13 @@ jobs:
           git fetch -q origin main
           git merge-base --is-ancestor HEAD origin/main || { echo "::error::$(git rev-parse --short HEAD) ist nicht auf main"; exit 1; }
           echo "DEPLOY_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      # „Liegt auf main“ genügt nicht: Ausgerollt wird nur ein Commit, für den ein Lauf des CI-Workflows abgeschlossen und grün ist.
+      # Kein Lauf, noch nicht fertig, abgebrochen oder rot: Abbruch, bevor ein Deployment gemeldet oder das Ziel angesprochen wird.
+      - name: CI des Stands ist grün
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/deploy/ci-gruen.mjs
 
       - name: Version und Tag prüfen
         env:
