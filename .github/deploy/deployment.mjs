@@ -5,7 +5,11 @@
 //
 //   node deployment.mjs start                    Deployment für DEPLOY_SHA anlegen, Status in_progress; schreibt id=<n> nach GITHUB_OUTPUT
 //   node deployment.mjs pruefen                  warten, bis VERSION_URL (Feld VERSION_FELD) DEPLOY_SHA meldet (höchstens PRUEF_SEK, Standard 300)
-//   node deployment.mjs ende <id> <success|failure>
+//   node deployment.mjs ende <id> <success|failure|plan> [Text]
+//
+// plan: „Plan liegt vor“, am Ziel ist nichts geändert (STANDARD.md, „Sperren am Ziel“). Gemeldet als Status pending, also weder Erfolg noch
+// Fehlschlag (nicht inactive: das liest das Cockpit ersatzweise als Erfolg). Der Text (optional, leer zählt nicht) steht in der Beschreibung
+// des Status, bei plan hinter „Plan liegt vor: “, gekürzt auf 140 Zeichen.
 //
 // Umgebung: GITHUB_TOKEN (permissions: deployments: write), GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID (setzt GitHub),
 // DEPLOY_SHA, UMGEBUNG (Standard production), VERSION_URL, VERSION_FELD (Pfad im JSON, z. B. „backend.version“; leer: Feld „commit“
@@ -13,6 +17,7 @@
 // Ohne Abhängigkeiten, Node 18 oder neuer (fetch).
 
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const env = process.env;
 const api = `${(env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '')}/repos/${env.GITHUB_REPOSITORY}`;
@@ -79,20 +84,32 @@ async function pruefen() {
   abbruch(`Versionsadresse meldet nicht ${sha.slice(0, 7)}, zuletzt: ${zuletzt}`);
 }
 
-async function ende(id, zustand) {
+/** Ausgang des Deploys: Status bei GitHub und Beschreibung ohne eigenen Text */
+const ENDE = { success: ['success', 'live und geprüft'], failure: ['failure', 'gescheitert'], plan: ['pending', 'Plan liegt vor'] };
+
+/** Beschreibung des Status: eine Zeile, höchstens 140 Zeichen (mehr lehnt GitHub ab) */
+export function beschreibung(zustand, text) {
+  const standard = ENDE[zustand][1];
+  const eigen = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const voll = !eigen ? standard : zustand === 'plan' ? `${standard}: ${eigen}` : eigen;
+  const zeichen = Array.from(voll);
+  return zeichen.length > 140 ? `${zeichen.slice(0, 139).join('')}…` : voll;
+}
+
+async function ende(id, zustand, text) {
   if (!/^\d+$/.test(id || '')) abbruch('Deployment-id fehlt (Schritt „start“ gescheitert?).');
-  if (!['success', 'failure'].includes(zustand)) abbruch('Zustand: success oder failure.');
+  if (!Object.hasOwn(ENDE, zustand ?? '')) abbruch('Zustand: success, failure oder plan.');
   await gh('POST', `/deployments/${id}/statuses`, {
-    state: zustand, log_url: logUrl(), auto_inactive: zustand === 'success', ...(env.LIVE_URL ? { environment_url: env.LIVE_URL } : {}),
-    description: zustand === 'success' ? 'live und geprüft' : 'gescheitert',
+    state: ENDE[zustand][0], log_url: logUrl(), auto_inactive: zustand === 'success', ...(env.LIVE_URL ? { environment_url: env.LIVE_URL } : {}),
+    description: beschreibung(zustand, text),
   });
   console.log(`Deployment ${id}: ${zustand}`);
 }
 
 const [befehl, ...rest] = process.argv.slice(2);
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (befehl === 'start') await start();
   else if (befehl === 'pruefen') await pruefen();
-  else if (befehl === 'ende') await ende(rest[0], rest[1]);
-  else abbruch('Aufruf: deployment.mjs start | pruefen | ende <id> <success|failure>');
+  else if (befehl === 'ende') await ende(rest[0], rest[1], rest[2]);
+  else abbruch('Aufruf: deployment.mjs start | pruefen | ende <id> <success|failure|plan> [Text]');
 }

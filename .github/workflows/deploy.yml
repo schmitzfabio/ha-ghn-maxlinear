@@ -2,6 +2,9 @@
 # Ausrollen heißt hier: Tag v<version> (aus custom_components/*/manifest.json) und GitHub-Release für einen Stand auf main;
 # HACS bietet Nutzern den Release als Update an. Das Cockpit löst den Lauf per workflow_dispatch aus und liest das
 # GitHub-Deployment (Umgebung production). Eine Versionsadresse gibt es nicht (VERSION_URL leer).
+# Meldung: Grün heißt „success“ (Release liegt vor oder nichts zu veröffentlichen), alles andere „failure“. Ein Skript am Ziel mit Sperre
+# oder Plan gibt es nicht. Die Ausgänge 75 („Vorübergehend: …“) und 3 („PLAN: …“) aus STANDARD.md, „Sperren am Ziel“, wertet der Schritt
+# „Ausrollen“ deshalb nicht aus: release.mjs endet nur mit 0 oder 1, jeder andere Code wäre ein gewöhnlicher Fehlschlag.
 name: Deploy
 
 on:
