@@ -16,6 +16,7 @@ import subprocess
 import time
 
 import pytest
+import yaml
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _DEPLOY = _ROOT / ".github/deploy"
@@ -136,6 +137,30 @@ def test_ablauf_unbrauchbar(pruefen, schluessel, ablauf):
     _abgelehnt(pruefen(_nachweis(schluessel[0], ablauf=ablauf)), "abgelaufen")
 
 
+def test_ablauf_genau_jetzt(schluessel):
+    """Mit fester Uhr: In der Sekunde des Ablaufs gilt der Nachweis nicht mehr."""
+    js = """
+      const [url, ereignis, env, pub] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+      import(url).then(m => console.log(JSON.stringify([999, 1000].map(t => m.ablehnung(ereignis, env, pub, t)))));
+    """
+    ereignis = {
+        "ref": "refs/heads/main",
+        "inputs": {"sha": _STAND, "nachweis": _nachweis(schluessel[0], ablauf="1000")},
+        "repository": {"default_branch": "main"},
+    }
+    env = {
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": _KOPF,
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_WORKFLOW_REF": "o/r/.github/workflows/deploy.yml@refs/heads/main",
+    }
+    url = (_DEPLOY / "nachweis.mjs").as_uri()
+    vorher, dann = json.loads(_node(js, json.dumps([url, ereignis, env, schluessel[1]])))
+    assert vorher is None
+    assert "abgelaufen" in dann
+
+
 def test_ablauf_nachtraeglich_verlaengert(pruefen, schluessel):
     alt = str(int(time.time()) - 1)
     nachweis = _nachweis(schluessel[0], ablauf=alt).replace(alt, str(int(time.time()) + 600))
@@ -156,7 +181,7 @@ def test_signatur_kaputt(pruefen, schluessel, signatur):
     ("felder", "grund"),
     [
         ({"repo": "o/anderes"}, "Repo"),
-        ({"art": "mailverwaltung"}, "Repo"),
+        ({"art": "anderes"}, "Repo"),
         ({"stand": "c" * 40}, "Stand"),
         ({"kopf": "c" * 40}, "bewegt"),
         ({"workflow": "anderer.yml"}, "Workflow-Datei"),
@@ -222,43 +247,59 @@ def test_nur_der_oeffentliche_schluessel_im_repo():
 
 # ---------- deploy.yml ----------
 
+_YAML = yaml.safe_load(_WORKFLOW)
+_JOB = _YAML["jobs"]["deploy"]
 
-def _schritte() -> list[str]:
-    return re.split(r"^      - ", _WORKFLOW.split("    steps:\n", 1)[1], flags=re.M)[1:]
+
+def test_einziger_ausloeser():
+    # YAML 1.1 liest den Schlüssel „on“ als True
+    assert list(_YAML[True]) == ["workflow_dispatch"]
+    assert set(_YAML[True]["workflow_dispatch"]["inputs"]) == {"sha", "nachweis"}
+
+
+def test_ein_job_auf_github_runner_mit_genau_diesen_rechten():
+    assert list(_YAML["jobs"]) == ["deploy"]
+    assert _JOB["runs-on"] == "ubuntu-latest"
+    assert _JOB["if"] == "github.ref == 'refs/heads/main'"
+    assert _YAML["permissions"] == {}
+    assert _JOB["permissions"] == {"contents": "write", "deployments": "write", "actions": "read"}
 
 
 def test_nachweis_steht_vor_allem_anderen():
-    erste = _schritte()[:2]
-    assert erste[0].startswith("uses: actions/checkout@")
-    assert "ref: ${{ github.sha }}" in erste[0]
-    assert erste[1].startswith("name: Nachweis der Freigabe prüfen\n")
-    assert "run: node .github/deploy/nachweis.mjs\n" in erste[1]
-    assert "if:" not in erste[1] and "continue-on-error" not in _WORKFLOW
+    erst, dann = _JOB["steps"][:2]
+    assert set(erst) == {"uses", "with"}
+    assert erst["uses"].startswith("actions/checkout@")
+    assert erst["with"] == {
+        "ref": "${{ github.sha }}",
+        "fetch-depth": 0,
+        "persist-credentials": False,
+    }
+    assert dann == {
+        "name": "Nachweis der Freigabe prüfen",
+        "run": "node .github/deploy/nachweis.mjs",
+    }
 
 
 def test_kein_schritt_laeuft_nach_einer_ablehnung():
     """always() nur zusammen mit dem Deployment, das erst nach der Prüfung entsteht."""
-    bedingungen = [z for s in _schritte() for z in re.findall(r"^        if: (.+)$", s, re.M)]
-    assert bedingungen == ["always() && steps.dep.outputs.id"]
-
-
-def test_ein_job_ein_ausloeser_github_runner():
-    code = re.sub(r"^\s*#.*\n", "", _WORKFLOW, flags=re.M)
-    assert re.findall(r"^  (\w+):$", code.split("\njobs:\n")[1], re.M) == ["deploy"]
-    assert re.findall(r"^  (\w+):$", code.split("\non:\n")[1].split("\nconcurrency:")[0], re.M) == [
-        "workflow_dispatch"
-    ]
-    assert re.findall(r"runs-on: (.+)", code) == ["ubuntu-latest"]
-    assert "\npermissions: {}\n" in code
+    bedingungen = {s.get("name"): s["if"] for s in _JOB["steps"] if "if" in s}
+    assert bedingungen == {"Ergebnis melden": "always() && steps.dep.outputs.id"}
+    assert "continue-on-error" not in _WORKFLOW
 
 
 def test_actions_auf_commit_festgeschrieben():
     for datei in (_ROOT / ".github/workflows").glob("*.yml"):
-        for ziel in re.findall(r"uses: (\S+)", datei.read_text(encoding="utf-8")):
-            assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", ziel), f"{datei.name}: {ziel}"
+        for job in yaml.safe_load(datei.read_text(encoding="utf-8"))["jobs"].values():
+            for ziel in [job.get("uses"), *(s.get("uses") for s in job.get("steps", []))]:
+                assert ziel is None or re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", ziel), ziel
 
 
-def test_eingaben_nie_im_befehl():
-    """Eingaben nur über env; der Nachweis gar nicht, sonst stünde er im öffentlichen Protokoll."""
-    ausdruecke = re.findall(r"^(.*)\$\{\{\s*(?:github\.event\.)?inputs\.(\w+)", _WORKFLOW, re.M)
-    assert ausdruecke == [("          WUNSCH: ", "sha")]
+def test_eingaben_nie_im_befehl_und_nachweis_nie_im_protokoll():
+    """Nur sha, nur über env. Alles aus env eines Schritts steht im öffentlichen Protokoll."""
+    ausdruecke = re.findall(r"\$\{\{(.*?)\}\}", _WORKFLOW, re.S)
+    assert [a.strip() for a in ausdruecke if re.search(r"inputs|event|toJSON", a, re.I)] == [
+        "inputs.sha"
+    ]
+    assert [s["env"] for s in _JOB["steps"] if "inputs" in str(s)] == [
+        {"WUNSCH": "${{ inputs.sha }}"}
+    ]

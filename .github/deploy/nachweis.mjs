@@ -8,7 +8,7 @@
 // Format (Eingabe „nachweis“): ausrollen|<owner/repo klein>|<sha>|<Freigabe>|<Ablauf, Unix-Sekunden>|<Kopf>|<Workflow-Datei>|<Signatur base64>
 // Signiert (ed25519) ist alles vor dem letzten „|“. Der Nachweis gilt nur
 //   - für dieses Repo und den Commit aus der Eingabe „sha“,
-//   - solange der Hauptzweig noch auf dem freigegebenen Kopf steht (GITHUB_SHA),
+//   - wenn der Hauptzweig beim Start auf dem freigegebenen Kopf stand (GITHUB_SHA),
 //   - für genau diese Workflow-Datei auf dem Hauptzweig,
 //   - bis zu seinem Ablauf. Ein später wiederholter Lauf (Re-run) prüft neu und scheitert dann.
 //
