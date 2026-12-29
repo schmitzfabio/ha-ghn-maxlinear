@@ -14,20 +14,16 @@ on:
         description: Commit auf main (vom Cockpit gesetzt)
         required: true
       nachweis:
-        description: Nachweis der Freigabe aus dem Cockpit (signiert; ohne ihn lehnt der Deploy-Runner den Job ab)
+        description: Nachweis der Freigabe aus dem Cockpit (signiert; ohne ihn bricht der Lauf ab)
         required: true
-# Kein push-Auslöser: Der Deploy-Runner nimmt nur Starts mit gültigem Nachweis der Freigabe an (Hook, deploy-runner-einrichten.sh).
+# Einziger Auslöser: kein push, kein pull_request, kein pull_request_target. Pull Requests (auch aus Forks) starten diesen Workflow nie.
 
 # Nie zwei Deploys zugleich; ein wartender wird vom neueren ersetzt, ein laufender nie abgebrochen
 concurrency:
   group: deploy-production
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  deployments: write
-  # Nur lesen: Läufe des CI-Workflows zum Commit (Schritt „CI des Stands ist grün“)
-  actions: read
+permissions: {}
 
 env:
   UMGEBUNG: production
@@ -39,25 +35,37 @@ env:
 
 jobs:
   deploy:
-    # Nur main; der Deploy-Runner prüft zusätzlich selbst Branch, Auslöser und den Nachweis der Freigabe (Hook im Runner)
+    # Nur main; „Nachweis der Freigabe prüfen“ prüft Zweig und Auslöser noch einmal selbst
     if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, ki-rechner-deploy]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      # Tag und Release anlegen
+      contents: write
+      deployments: write
+      # Nur lesen: Läufe des CI-Workflows zum Commit (Schritt „CI des Stands ist grün“)
+      actions: read
+    # Alles in einem Job: In einem eigenen Job ließe sich die Prüfung mit „Re-run failed jobs“ überspringen und ein abgelaufener Nachweis
+    # weiter benutzen. Kein Schritt mit always() darf ohne geprüften Nachweis laufen.
     steps:
-      - name: Stand bestimmen
-        id: stand
+      # Der Kopf von main, also derselbe Commit wie diese Datei, nicht der gewünschte Stand
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Liest die Eingaben selbst aus der Ereignisdatei; sie gehören weder in env noch in den Befehl (öffentliches Protokoll)
+      - name: Nachweis der Freigabe prüfen
+        run: node .github/deploy/nachweis.mjs
+
+      - name: Stand auschecken
         env:
           WUNSCH: ${{ inputs.sha }}
         run: |
           set -euo pipefail
-          SHA="$WUNSCH"
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha ungültig (voller Commit erwartet)"; exit 1; }
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.stand.outputs.sha }}
-          fetch-depth: 0
+          [[ "$WUNSCH" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha ungültig (voller Commit erwartet)"; exit 1; }
+          git checkout -q --detach "$WUNSCH"
 
       - name: Stand liegt auf main
         run: |
